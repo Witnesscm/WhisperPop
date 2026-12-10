@@ -58,6 +58,8 @@ end
 local addon = LibAddonManager:CreateAddon(...)
 local L = addon.L
 
+addon.isForever = _G.WOW_PROJECT_ID == _G.WOW_PROJECT_CAMELOT
+
 addon:RegisterDB("WhisperPopDB")
 addon:RegisterSlashCmd("whisperpop", "wp") -- Type /whisperpop or /wp to toggle the frame
 
@@ -67,8 +69,6 @@ addon.BACKGROUND = "Interface\\DialogFrame\\UI-DialogBox-Background"
 addon.BORDER = "Interface\\Tooltips\\UI-Tooltip-Border"
 
 addon.MAX_MESSAGES = 500 -- Maximum messages stored for each conversation
-
-addon.UniqueNamesEnabled = RegionalUniqueNamesEnabled and RegionalUniqueNamesEnabled() or false
 
 -- Message are saved in format of: [1/0][timestamp][contents]
 -- The first char is 1 if this message is inform, 0 otherwise
@@ -137,16 +137,11 @@ function addon:GetDisplayName(text, forceRealm)
 		return name or text
 	end
 
-	local name, realm = self:ParseNameRealm(text)
-
-	if addon.UniqueNamesEnabled then
-		return name
-	end
-
 	if forceRealm then
 		return text
 	end
 
+	local name, realm = self:ParseNameRealm(text)
 	if self.db.showRealm then
 		if self.db.foreignOnly and realm == self.normalizedRealm then
 			return name
@@ -268,11 +263,7 @@ function addon:HandleAction(name, action)
 		end
 	end
 
-	if addon.UniqueNamesEnabled then
-		name = self:ParseNameRealm(name)
-	else
-		name = Ambiguate(name, "none")
-	end
+	name = Ambiguate(name, "none")
 
 	if action == "MENU" then
 		if bnId then
@@ -314,7 +305,7 @@ addon.DB_DEFAULTS = {
 	notifyButton = 1,
 	locked = 0,
 	ignoreTags = 1,
-	applyFilters = 1,
+	applyFilters = 0,
 	receiveOnly = 0,
 	showRealm = 1,
 	foreignOnly = 1,
@@ -324,6 +315,38 @@ addon.DB_DEFAULTS = {
 	listWidth = { min = 100, max = 400, step = 5, default = 200 },
 	listHeight = { min = 100, max = 640, step = 20, default = 320 }
 }
+
+function addon:MigrateHistoryNames(db)
+	if not self.isForever or db.realmNameMigrated then
+		return
+	end
+
+	local history = db.history
+	local cache = {}
+	local newHistory = {}
+
+	for _, data in ipairs(history) do
+		if data.class ~= "BN" and data.class ~= "GM" then
+			local name = strmatch(data.name, "^(.+)%-.*$") or data.name
+			local target = cache[name]
+
+			if target then
+				for i = #data.messages, 1, -1 do
+					table.insert(target.messages, 1, data.messages[i])
+				end
+			else
+				data.name = name
+				cache[name] = data
+				newHistory[#newHistory + 1] = data
+			end
+		else
+			newHistory[#newHistory + 1] = data
+		end
+	end
+
+	db.history = newHistory
+	db.realmNameMigrated = true
+end
 
 function addon:OnInitialize(db, firstTime)
 	if firstTime or not addon:VerifyDBVersion(4.12, db) then
@@ -354,6 +377,8 @@ function addon:OnInitialize(db, firstTime)
 	if type(db.history) ~= "table" then
 		db.history = {}
 	end
+
+	self:MigrateHistoryNames(db)
 
 	self:BroadcastEvent("OnInitialize", db)
 
@@ -499,7 +524,7 @@ function addon:ProcessChatMsg(name, class, text, inform, bnid)
 		end
 	elseif class ~= "GM" then
 		local _, realm = self:ParseNameRealm(name)
-		if not realm then
+		if not realm and self.normalizedRealm and self.normalizedRealm ~= "" then
 			name = name.."-"..self.normalizedRealm
 		end
 	end
